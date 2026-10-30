@@ -29,54 +29,71 @@ public func ap<R, E, A, B, S: Scheduler>(
 	
 	let l = left
 	let r = right
-	
+
+	// The scheduler may not be serial (e.g. an immediate scheduler), and the
+	// tasks can finish concurrently, so the shared state is protected by a lock.
+	// Callbacks run outside of the lock to avoid deadlocks on reentrancy.
+	let lock = NSLock()
 	var cancelled = false
-	
+
 	return SIO<R, E, B>({ (env, reject: @escaping (E) -> (), resolve: @escaping (B) -> ()) in
-		
+
 		var resolved: Bool?
 		var leftVal: Either<E, (A) -> B>?
 		var rightVal: Either<E, A>?
-		
+
 		let checkContinue: (@escaping () -> Void) -> Void = { update in
 			scheduler.run {
+				lock.lock()
+
 				update()
-				
+
 				guard
 					resolved == nil,
 					cancelled == false,
 					l.cancelled == false,
 					r.cancelled == false
 				else {
+					lock.unlock()
 					return
 				}
-				
+
+				let action: (() -> Void)?
+
 				switch (leftVal, rightVal) {
 					case let (.right(ab)?, .right(a)?):
 						resolved = true
-						resolve(ab(a))
-						
+						action = { resolve(ab(a)) }
+
 					case let (.left(e)?, .some):
 						resolved = false
-						reject(e)
-						
+						action = { reject(e) }
+
 					case let (.some, .left(e)?):
 						resolved = false
-						reject(e)
-						
+						action = { reject(e) }
+
 					case let (.left(e)?, _):
-						r.cancel()
 						resolved = true
-						reject(e)
-					
+						action = {
+							r.cancel()
+							reject(e)
+						}
+
 					case let (_, .left(e)?):
-						l.cancel()
 						resolved = true
-						reject(e)
-						
+						action = {
+							l.cancel()
+							reject(e)
+						}
+
 					default:
-						return
+						action = nil
 				}
+
+				lock.unlock()
+
+				action?()
 			}
 		}
 		
@@ -103,7 +120,10 @@ public func ap<R, E, A, B, S: Scheduler>(
 		
 	}, cancel: {
 		scheduler.run {
+			lock.lock()
 			cancelled = true
+			lock.unlock()
+
 			l.cancel()
 			r.cancel()
 		}

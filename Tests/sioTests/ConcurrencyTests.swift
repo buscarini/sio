@@ -8,6 +8,7 @@
 
 import Foundation
 import XCTest
+import CombineSchedulers
 import Sio
 
 class ConcurrencyTests: XCTestCase {
@@ -47,7 +48,32 @@ class ConcurrencyTests: XCTestCase {
 		
 		waitForExpectations(timeout: 2, handler: nil)
 	}
-	
+
+	func testRunAllConcurrentResolutionImmediateScheduler() {
+		let values = Array(1...4)
+
+		for _ in 1...1000 {
+			let finish = expectation(description: "finish")
+			finish.assertForOverFulfill = true
+
+			let tasks = values.map { value in
+				UIO<Int> { _, _, resolve in
+					DispatchQueue.global().async {
+						resolve(value)
+					}
+				}
+			}
+
+			runAll(tasks, DispatchQueue.immediate)
+				.fork((), absurd) { result in
+					XCTAssertEqual(result, values)
+					finish.fulfill()
+				}
+
+			wait(for: [finish], timeout: 2)
+		}
+	}
+
 	func testZipStackOverflow() {
 		let scheduler = DispatchQueue.test
 
