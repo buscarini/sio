@@ -41,8 +41,8 @@ extension SIO {
 	
 	@inlinable
 	public func replicate(_ count: Int) -> SIO<R, E, [A]> {
-		Array(1...count)
-			.forEach { _ in self }
+		Array(repeating: self, count: Swift.max(0, count))
+			.forEach { $0 }
 	}
 	
 	@inlinable

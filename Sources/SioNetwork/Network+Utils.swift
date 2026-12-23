@@ -22,7 +22,7 @@ public extension Network {
 					cachePolicy: .useProtocolCachePolicy,
 					timeout: 60,
 					headers: headers,
-					successCodes: 200..<299,
+					successCodes: 200..<300,
 					queryParams: params,
 					bodyParams: .empty
 				)

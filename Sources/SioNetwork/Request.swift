@@ -37,3 +37,96 @@ public struct Request: Equatable {
 		self.bodyParams = bodyParams
 	}
 }
+
+public extension Request {
+	func urlRequest() throws -> URLRequest {
+		var result = URLRequest(
+			url: self.url.rawValue,
+			cachePolicy: self.cachePolicy,
+			timeoutInterval: self.timeout
+		)
+		
+		result.httpMethod = self.method.rawValue.uppercased()
+		
+		self.headers?.forEach { name, value in
+			result.setValue(value, forHTTPHeaderField: name)
+		}
+		
+		return try self.bodyParams.addToBody(
+			self.queryParams.addToQuery(result)
+		)
+	}
+}
+
+private extension RequestParameters {
+	var dictionary: [String: Any] {
+		Dictionary(
+			items.map { ($0.name, $0.value as Any? ?? NSNull()) },
+			uniquingKeysWith: { _, last in last }
+		)
+	}
+	
+	func addToQuery(_ request: URLRequest) throws -> URLRequest {
+		guard items.isEmpty == false else {
+			return request
+		}
+		
+		if case let .other(encode) = encoding {
+			return try encode(request, dictionary)
+		}
+		
+		guard
+			let url = request.url,
+			var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+		else {
+			throw URLError(.badURL)
+		}
+		
+		components.queryItems = (components.queryItems ?? []) + items
+		
+		var result = request
+		result.url = components.url
+		return result
+	}
+	
+	func addToBody(_ request: URLRequest) throws -> URLRequest {
+		guard items.isEmpty == false else {
+			return request
+		}
+		
+		var result = request
+		let contentType: String
+		
+		switch encoding {
+			case .url:
+				contentType = "application/x-www-form-urlencoded"
+				result.httpBody = Data(formEncoded.utf8)
+			case .json:
+				contentType = "application/json"
+				result.httpBody = try JSONSerialization.data(withJSONObject: dictionary)
+			case let .other(encode):
+				return try encode(request, dictionary)
+		}
+		
+		if result.value(forHTTPHeaderField: "Content-Type") == nil {
+			result.setValue(contentType, forHTTPHeaderField: "Content-Type")
+		}
+		
+		return result
+	}
+	
+	var formEncoded: String {
+		var allowed = CharacterSet(charactersIn: "a"..."z")
+		allowed.insert(charactersIn: "A"..."Z")
+		allowed.insert(charactersIn: "0"..."9")
+		allowed.insert(charactersIn: "-._*")
+		
+		let encode = { (string: String) in
+			string.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+		}
+		
+		return items
+			.map { "\(encode($0.name))=\(encode($0.value ?? ""))" }
+			.joined(separator: "&")
+	}
+}

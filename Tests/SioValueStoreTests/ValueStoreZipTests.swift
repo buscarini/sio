@@ -8,7 +8,8 @@ import SioValueStore
 
 class SIOValueStoreZipTests: XCTestCase {
 	func testLoad() async {
-		let scheduler = DispatchQueue.test
+		// `Ref` finishes in Swift tasks that a test scheduler can't control
+		let scheduler = DispatchQueue.immediate
 		
 		let vs: ValueStoreA<Void, Void, (Int, Int)> = zip(
 			await Ref<Int?>.init(1).valueStore(),
@@ -21,12 +22,14 @@ class SIOValueStoreZipTests: XCTestCase {
 				{ (both: (Int, Int)) -> Bool in
 					both.0 == 1 && both.1 == 2
 				},
-				scheduler: scheduler
+				scheduler: nil,
+				timeout: 1
 			)
 	}
 	
 	func testSave() async {
-		let scheduler = DispatchQueue.test
+		// `Ref` finishes in Swift tasks that a test scheduler can't control
+		let scheduler = DispatchQueue.immediate
 		
 		let vs: ValueStoreA<Void, Void, (Int, Int)> = zip(
 			await Ref<Int?>.init(nil).valueStore(),
@@ -39,7 +42,8 @@ class SIOValueStoreZipTests: XCTestCase {
 				{ (both: (Int, Int)) -> Bool in
 					both.0 == 3 && both.1 == 4
 				},
-				scheduler: scheduler
+				scheduler: nil,
+				timeout: 1
 			)
 	}
 }

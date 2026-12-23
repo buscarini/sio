@@ -20,17 +20,21 @@ public struct Network {
 	// MARK: Defaults
 	public enum Default {
 		public static var request: SIO<Request, NetworkError, (Data, HTTPResponse)> {
-			var task: URLSessionDataTask?
+			// The effect can be forked and cancelled from any thread
+			let lock = NSLock()
+			var tasks: [UUID: URLSessionDataTask] = [:]
+			var cancelled = false
 			
 			return .init({ (request, reject, resolve) in
+				guard let urlRequest = try? request.urlRequest() else {
+					reject(NetworkError.unknown)
+					return
+				}
 				
-				let urlRequest = URLRequest(
-					url: request.url.rawValue,
-					cachePolicy: request.cachePolicy,
-					timeoutInterval: request.timeout
-				)
-				
-				task = URLSession(configuration: .default).dataTask(with: urlRequest) { (data, response, error) in
+				let id = UUID()
+				let session = URLSession(configuration: .default)
+				let task = session.dataTask(with: urlRequest) { (data, response, error) in
+					lock.withLock { tasks[id] = nil }
 					
 					guard let response = response as? HTTPURLResponse else {
 						reject(NetworkError.unknown)
@@ -43,7 +47,7 @@ public struct Network {
 						headerFields: response.allHeaderFields
 					)
 					
-					if let data = data {
+					if let data = data, request.successCodes.contains(response.statusCode) {
 						resolve((data, httpResponse))
 					}
 					else {
@@ -51,10 +55,29 @@ public struct Network {
 					}
 				}
 
-				task?.resume()
+				// Sessions are never released unless they are invalidated
+				session.finishTasksAndInvalidate()
+				
+				let proceed: Bool = lock.withLock {
+					guard cancelled == false else { return false }
+					tasks[id] = task
+					return true
+				}
+				
+				if proceed {
+					task.resume()
+				}
+				else {
+					task.cancel()
+				}
 			}, cancel: {
-				task?.cancel()
-				task = nil
+				let running: [URLSessionDataTask] = lock.withLock {
+					cancelled = true
+					defer { tasks = [:] }
+					return Array(tasks.values)
+				}
+				
+				running.forEach { $0.cancel() }
 			})
 		}
 	}

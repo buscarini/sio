@@ -16,11 +16,11 @@ extension SIO {
 	) -> SIO<R, F, B> {
 		
 		switch self.implementation {
-		case let .success(val):
+		case let .success(val) where self.scheduler == nil && self.isPlain:
 			return .of(g(val))
-		case let .fail(e):
+		case let .fail(e) where self.scheduler == nil && self.isPlain:
 			return .rejected(f(e))
-		case let .sync(sync):
+		case let .sync(sync) where self.isPlain:
 			let result = SIO<R, F, B>.sync { r in
 				sync(r)?.bimap(f, g)
 			}

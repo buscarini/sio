@@ -9,9 +9,9 @@
     ▿ queryParams: RequestParameters
       - encoding: ParametersEncoding.url
       - items: 0 elements
-    ▿ successCodes: 200..<299
+    ▿ successCodes: 200..<300
       - lowerBound: 200
-      - upperBound: 299
+      - upperBound: 300
     - timeout: 60.0
     ▿ url: RemoteURL
       - rawValue: https://postman-echo.com/get

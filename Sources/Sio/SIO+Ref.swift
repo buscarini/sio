@@ -31,8 +31,7 @@ public func modify<S, E, A>(_ sio: SIO<Ref<S>, E, A>) -> (@escaping (S) -> S) ->
 		environment(Ref<S>.self)
 			.flatMap { (r: Ref<S>) -> SIO<Ref<S>, E, A> in
 				SIO<Ref<S>, E, Void>.await {
-					let updated = await f(r.value())
-					await r.modify(updated)
+					await r.update { state in state = f(state) }
 				}.flatMap { _ in sio }
 			}
 	}
@@ -60,8 +59,7 @@ public extension SIO where R: AnyRef {
 		Sio.environment(R.self)
 			.flatMap { (r: R) -> SIO<R, E, A> in
 				SIO<R, E, Void>.await {
-					let updated = await f(r.value())
-					await r.modify(updated)
+					await r.update { state in state = f(state) }
 				}.flatMap { _ in self }
 			}
 	}

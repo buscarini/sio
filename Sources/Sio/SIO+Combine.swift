@@ -15,12 +15,14 @@ import Combine
 @available(tvOS 13.0, *)
 extension SIO where R == Void, E: Error {
 	public var future: AnyPublisher<A, E> {
-		Future<A, E> { promise in
-			self
-				.result()
-				.run(promise)
+		let task = self.result()
+		
+		return Future<A, E> { promise in
+			task.run(promise)
 		}
 		.handleEvents(receiveCancel: {
+			// `task` may not share the later stages of `self`, so cancel both
+			task.cancel()
 			self.cancel()
 		})
 		.eraseToAnyPublisher()

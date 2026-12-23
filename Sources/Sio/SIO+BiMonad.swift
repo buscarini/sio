@@ -24,21 +24,18 @@ public extension SIO {
 		let result: SIO<R, F, B>
 		
 		switch self.implementation {
-			case let .success(val):
+			// These shortcuts skip `self`, so they're only valid when nothing
+			// attached to it (scheduler, handlers, cancellation) would be lost.
+			case let .success(val) where self.scheduler == nil && self.isPlain:
 				result = g(val)
-			case let .fail(e):
+			case let .fail(e) where self.scheduler == nil && self.isPlain:
 				result = f(e)
-			case .sync, .async:
-				let specific = BiFlatMap(sio: self, err: f, succ: g)
-				result = SIO<R, F, B>.init(
-					.biFlatMap(specific),
-					cancel: self.cancel
-				)
-				result.scheduler = self.scheduler
-				result.delay = self.delay
-		
-			case let .biFlatMap(impl):
+			case let .biFlatMap(impl) where self.scheduler == nil && self.isPlain:
 				result = impl.biFlatMap(f, g)
+			default:
+				// `self` is forked in its own scheduler, so the result doesn't need it.
+				let specific = BiFlatMap(sio: self, err: f, succ: g)
+				result = SIO<R, F, B>(.biFlatMap(specific), cancel: nil)
 		}
 		
 		return result

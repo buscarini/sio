@@ -11,57 +11,65 @@ import Foundation
 public func race<R, E, A>(_ left: SIO<R, E, A>, _ right: SIO<R, E, A>) -> SIO<R, E, A> {
 	let l: SIO<R, E, A> = left
 	let r: SIO<R, E, A> = right
+
 	return SIO<R, E, A>.init({ env, reject, resolve in
+		// Both sides can finish concurrently, so the shared state is protected by
+		// a lock. Callbacks run outside of it to avoid deadlocks on reentrancy.
+		let lock = NSLock()
+		var resolved = false
+		var leftError: E?
+		var rightError: E?
 		
-		let resolved = SyncValue<E, Bool>()
-		let leftVal = SyncValue<E, A>()
-		let rightVal = SyncValue<E, A>()
+		let succeed = { (loser: SIO<R, E, A>, value: A) in
+			let isFirst: Bool = lock.withLock {
+				defer { resolved = true }
+				return resolved == false
+			}
+			
+			guard isFirst else { return }
+			
+			loser.cancel()
+			resolve(value)
+		}
 		
-		let checkContinue = {
-			guard resolved.notLoaded else {
-				return
+		let fail = { (update: () -> Void) in
+			let error: E? = lock.withLock {
+				update()
+				
+				guard resolved == false else { return nil }
+				
+				let result: E?
+				switch (leftError, rightError) {
+					case let (e?, _?):
+						result = e
+					// A cancelled side will never finish, so don't wait for it
+					case let (e?, nil) where r.cancelled:
+						result = e
+					case let (nil, e?) where l.cancelled:
+						result = e
+					default:
+						result = nil
+				}
+				
+				resolved = result != nil
+				return result
 			}
 			
-			if l.cancelled {
-				leftVal.result = .cancelled
-			}
-			
-			if r.cancelled {
-				rightVal.result = .cancelled
-			}
-			
-			switch (leftVal.result, rightVal.result) {
-				case let (.loaded(.right(a)), _):
-					resolved.result = .loaded(.right(true))
-					r.cancel()
-					resolve(a)
-				case let (_, .loaded(.right(a))):
-					resolved.result = .loaded(.right(true))
-					l.cancel()
-					resolve(a)
-				case let (.loaded(.left(l)), .loaded(.left)):
-					resolved.result = .loaded(.left(l))
-					reject(l)
-				default:
-					return
+			if let error {
+				reject(error)
 			}
 		}
 		
-		l.fork(env, { errorL in
-			leftVal.result = .loaded(.left(errorL))
-			checkContinue()
-		}, { successL in
-			leftVal.result = .loaded(.right(successL))
-			checkContinue()
+		l.fork(env, { e in
+			fail { leftError = e }
+		}, { a in
+			succeed(r, a)
 		})
 		
-		r.fork(env, { errorR in
-			rightVal.result = .loaded(.left(errorR))
-			checkContinue()
-		}, { successR in
-			
-			rightVal.result = .loaded(.right(successR))
-			checkContinue()
+		r.fork(env, { e in
+			fail { rightError = e }
+		}, { a in
+			succeed(l, a)
 		})
 	}) {
 		l.cancel()

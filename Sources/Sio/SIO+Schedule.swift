@@ -36,6 +36,6 @@ public extension SIO {
 					}
 				}
 			)
-		})
+		}, cancel: self.cancel)
 	}
 }

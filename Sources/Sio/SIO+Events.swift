@@ -7,20 +7,64 @@
 
 import Foundation
 
+/// Keeps track of the forks of an effect, to know if it still has something to
+/// clean up when it's cancelled.
+final class ForkTracker {
+	private let lock = NSLock()
+	private var started = false
+	private var active = 0
+	private var cancelled = false
+	
+	func start() {
+		lock.withLock {
+			started = true
+			active += 1
+		}
+	}
+	
+	/// Returns false if the cancellation came first, so it owns the clean up.
+	func finish() -> Bool {
+		lock.withLock {
+			guard cancelled == false else {
+				return false
+			}
+			
+			active = max(0, active - 1)
+			return true
+		}
+	}
+	
+	/// Returns false if everything had already finished.
+	func cancel() -> Bool {
+		lock.withLock {
+			cancelled = true
+			return started == false || active > 0
+		}
+	}
+}
+
 public extension SIO {
-	@inlinable
+	/// Runs `task` if the effect is cancelled before it finishes.
 	func onCancellation(_ task: SIO<Void, Never, Void>) -> SIO<R, E, A> {
-		let res = SIO.init({ r, reject, resolve in
-			self.fork(r, reject, resolve)
-		})
+		let tracker = ForkTracker()
 		
-		res.onCancel = {
+		return SIO({ r, reject, resolve in
+			tracker.start()
+			self.fork(r, { e in
+				guard tracker.finish() else { return }
+				reject(e)
+			}, { a in
+				guard tracker.finish() else { return }
+				resolve(a)
+			})
+		}, cancel: {
+			let unfinished = tracker.cancel()
 			self.cancel()
 			
-			task.fork(absurd, { _ in })
-		}
-
-		return res
+			if unfinished {
+				task.fork(absurd, { _ in })
+			}
+		})
 	}
 	
 	@inlinable
@@ -39,8 +83,29 @@ public extension SIO {
 		})
 	}
 	
-	@inlinable
+	/// Runs `task` when the effect finishes or is cancelled, but not both.
+	///
+	/// It's not `onCompletion` + `onCancellation` because cancelling while `task`
+	/// is running after a completion would cancel `task` too.
 	func onTermination(_ task: SIO<Void, Never, Void>) -> SIO<R, E, A> {
-		self.onCompletion(task).onCancellation(task)
+		let tracker = ForkTracker()
+		
+		return SIO({ r, reject, resolve in
+			tracker.start()
+			self.fork(r, { e in
+				guard tracker.finish() else { return }
+				task.fork(absurd, { _ in reject(e) })
+			}, { a in
+				guard tracker.finish() else { return }
+				task.fork(absurd, { _ in resolve(a) })
+			})
+		}, cancel: {
+			let unfinished = tracker.cancel()
+			self.cancel()
+			
+			if unfinished {
+				task.fork(absurd, { _ in })
+			}
+		})
 	}
 }

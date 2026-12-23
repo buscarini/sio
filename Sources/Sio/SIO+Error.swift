@@ -31,9 +31,9 @@ public extension SIO {
 	}
 	
 	func ignoreErrors() -> SIO<R, Never, A> {
-		.init { (r, reject, resolve) in
+		.init({ (r, reject, resolve) in
 			self.fork(r, { _ in }, resolve)
-		}
+		}, cancel: self.cancel)
 	}
 	
 	@inlinable
