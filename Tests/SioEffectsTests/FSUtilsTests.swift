@@ -10,21 +10,41 @@ import Sio
 import SioEffects
 import XCTest
 
-/*class FSUtilsTests: XCTestCase {
-	func testReadBundleString() {
-		let finish = expectation(description: "finish")
-		let bundle = Bundle(for: type(of: self))
+class FSUtilsTests: XCTestCase {
+	func testReadBundleString() async throws {
+		let value = try await FS()
+			.readStr(.module, name: "Resource", extension: "txt")
+			.await
 		
-		FS()
-			.readStr(bundle, name: "Resource", extension: "txt")
-			.fork({ _ in
-				XCTFail()
-			}) { value in
-				XCTAssertEqual(value, "hello")
-				finish.fulfill()
-			}
+		XCTAssertEqual(value.trimmingCharacters(in: .whitespacesAndNewlines), "hello")
+	}
+	
+	func testReadMissingResource() async {
+		do {
+			_ = try await FS().read(.module, name: "Missing", extension: "txt").await
+			XCTFail("Should fail")
+		} catch {
+			XCTAssertEqual((error as NSError).code, NSFileReadNoSuchFileError)
+		}
+	}
+	
+	func testReadInvalidString() async {
+		let fs = FS(readFile: { _ in .of(Data([0xFF, 0xFE, 0xFD])) })
 		
-		waitForExpectations(timeout: 1, handler: nil)
+		do {
+			_ = try await fs.readStr(.module, name: "Resource", extension: "txt").await
+			XCTFail("Should fail")
+		} catch {
+			XCTAssertEqual((error as NSError).code, NSFileReadUnknownStringEncodingError)
+		}
+	}
+	
+	func testAudioResource() async throws {
+		let resource = try await AudioResource
+			.resource("Resource", extension: "txt", bundle: .module)
+			.constError(SIOError.empty)
+			.await
+		
+		XCTAssertEqual(resource.url.rawValue.lastPathComponent, "Resource.txt")
 	}
 }
-*/

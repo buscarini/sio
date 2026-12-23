@@ -141,4 +141,62 @@ class SIONetworkTests: XCTestCase {
 			XCTAssertEqual(data.map { String(decoding: $0, as: UTF8.self) }, "body")
 		}
 	}
+	
+	func testGetCreation() throws {
+		let url = try XCTUnwrap(RemoteURL("https://example.com/path"))
+		let request = Request.get(url, [URLQueryItem(name: "a", value: "1")])
+		
+		XCTAssertEqual(request.successCodes, 200..<300)
+		
+		let result = try request.urlRequest()
+		XCTAssertEqual(result.httpMethod, "GET")
+		XCTAssertEqual(result.url?.absoluteString, "https://example.com/path?a=1")
+	}
+	
+	func testRemoteURLRejectsFiles() {
+		XCTAssertNil(RemoteURL("file:///tmp/file"))
+	}
+	
+	func testInvalidURLFails() {
+		var failed = false
+		SioNetwork.Network().get("file:///tmp/file").fork({ _ in failed = true }, { _ in })
+		XCTAssert(failed)
+	}
+	
+	func testCustomEncoding() throws {
+		let encoding = ParametersEncoding.other { request, params in
+			var result = request
+			result.setValue(params["a"] as? String, forHTTPHeaderField: "X-Param")
+			return result
+		}
+		let items = [URLQueryItem(name: "a", value: "1")]
+		
+		let body = try request(body: .init(items: items, encoding: encoding)).urlRequest()
+		XCTAssertEqual(body.value(forHTTPHeaderField: "X-Param"), "1")
+		XCTAssertNil(body.httpBody)
+		
+		var query = request()
+		query.queryParams = .init(items: items, encoding: encoding)
+		XCTAssertEqual(try query.urlRequest().value(forHTTPHeaderField: "X-Param"), "1")
+	}
+	
+	func testParametersEncodingEquality() {
+		let other = ParametersEncoding.other { request, _ in request }
+		
+		XCTAssertEqual(ParametersEncoding.url, .url)
+		XCTAssertNotEqual(ParametersEncoding.url, .json)
+		XCTAssertNotEqual(other, .json)
+		XCTAssertEqual(Set([ParametersEncoding.url, .json, other, .url, .json, other]).count, 3)
+	}
+	
+	func testCancelledRequestDoesntFinish() {
+		let finish = expectation(description: "finish")
+		finish.isInverted = true
+		
+		let task = SioNetwork.Network().get("http://127.0.0.1:1/")
+		task.fork({ _ in finish.fulfill() }, { _ in finish.fulfill() })
+		task.cancel()
+		
+		wait(for: [finish], timeout: 0.3)
+	}
 }
