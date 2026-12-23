@@ -29,6 +29,13 @@ public class AudioPlayer: AVAudioPlayer {
 		commonInit()
 	}
 	
+	// `init(data:)` calls this one, so it crashes if it's not implemented
+	public override init(data: Data, fileTypeHint utiString: String?) throws {
+		try super.init(data: data, fileTypeHint: utiString)
+		
+		commonInit()
+	}
+	
 	public override init(contentsOf url: URL, fileTypeHint utiString: String?) throws {
 		try super.init(contentsOf: url, fileTypeHint: utiString)
 		

@@ -175,7 +175,6 @@
 		OBJ_462 /* IValueStoreZipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = OBJ_163 /* IValueStoreZipTests.swift */; };
 		OBJ_463 /* Sio+Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = OBJ_164 /* Sio+Tests.swift */; };
 		OBJ_464 /* SioCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = OBJ_165 /* SioCodecTests.swift */; };
-		OBJ_466 /* SioIValueStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = OBJ_167 /* SioIValueStoreTests.swift */; };
 		OBJ_468 /* SioIValueStore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = "Sio::SioIValueStore::Product" /* SioIValueStore.framework */; };
 		OBJ_469 /* SioValueStore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = "Sio::SioValueStore::Product" /* SioValueStore.framework */; };
 		OBJ_470 /* SioCodec.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = "Sio::SioCodec::Product" /* SioCodec.framework */; };
@@ -677,7 +676,6 @@
 		OBJ_163 /* IValueStoreZipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IValueStoreZipTests.swift; sourceTree = "<group>"; };
 		OBJ_164 /* Sio+Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sio+Tests.swift"; sourceTree = "<group>"; };
 		OBJ_165 /* SioCodecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SioCodecTests.swift; sourceTree = "<group>"; };
-		OBJ_167 /* SioIValueStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SioIValueStoreTests.swift; sourceTree = "<group>"; };
 		OBJ_169 /* SioNetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SioNetworkTests.swift; sourceTree = "<group>"; };
 		OBJ_17 /* Either+Applicative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Either+Applicative.swift"; sourceTree = "<group>"; };
 		OBJ_171 /* Alternative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Alternative.swift; sourceTree = "<group>"; };
@@ -1117,7 +1115,6 @@
 				OBJ_163 /* IValueStoreZipTests.swift */,
 				OBJ_164 /* Sio+Tests.swift */,
 				OBJ_165 /* SioCodecTests.swift */,
-				OBJ_167 /* SioIValueStoreTests.swift */,
 			);
 			name = SioIValueStoreTests;
 			path = Tests/SioIValueStoreTests;
@@ -1942,7 +1939,6 @@
 				OBJ_462 /* IValueStoreZipTests.swift in Sources */,
 				OBJ_463 /* Sio+Tests.swift in Sources */,
 				OBJ_464 /* SioCodecTests.swift in Sources */,
-				OBJ_466 /* SioIValueStoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
