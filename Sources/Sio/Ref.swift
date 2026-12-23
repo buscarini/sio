@@ -11,6 +11,8 @@ public protocol AnyRef: AnyObject {
 	associatedtype S
 	func value() async -> S
 	func modify(_ newState: S) async
+	/// Implement it atomically if the state can be accessed concurrently.
+	func update<A>(_ f: (inout S) -> A) async -> A
 }
 
 public actor Ref<S>: @preconcurrency AnyRef {
@@ -27,15 +29,19 @@ public actor Ref<S>: @preconcurrency AnyRef {
 	public func value() async -> S {
 		_state
 	}
+	
+	public func update<A>(_ f: (inout S) -> A) async -> A {
+		f(&_state)
+	}
 }
 
 extension AnyRef {
 	@discardableResult
 	public func update(_ f: (inout S) -> Void) async -> S {
-		var s = await self.value()
-		f(&s)
-		await self.modify(s)
-		return s
+		await self.update { s -> S in
+			f(&s)
+			return s
+		}
 	}
 	
 	public func update<A>(_ f: (inout S) -> A) async -> A {

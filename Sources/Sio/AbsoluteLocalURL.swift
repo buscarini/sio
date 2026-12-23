@@ -49,16 +49,15 @@ public extension AbsoluteLocalURL where TargetType == IsFolder {
 
 public extension AbsoluteLocalURL {
 	func relativePath(_ baseUrl: AbsoluteLocalURL<IsFolder>) -> RelativeLocalURL<TargetType>? {
-		guard self.rawValue.absoluteString.hasPrefix(baseUrl.rawValue.absoluteString) else {
+		let base = baseUrl.rawValue.pathComponents
+		let components = self.rawValue.pathComponents
+		
+		guard components.starts(with: base) else {
 			return nil
 		}
 		
-		let trimmed = String(
-			self.rawValue.absoluteString.dropFirst(baseUrl.rawValue.absoluteString.count)
-		)
-		
-		return RelativeLocalURL<TargetType>.init(rawValue:
-			trimmed
+		return RelativeLocalURL<TargetType>(
+			rawValue: components.dropFirst(base.count).joined(separator: "/")
 		)
 	}
 }

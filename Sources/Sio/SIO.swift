@@ -36,22 +36,16 @@ public final class SIO<R, E, A> {
 	@usableFromInline
 	var implementation: Implementation
 	
-	@usableFromInline
-	var _running = false
+	/// Protects all the mutable state below. Callbacks always run outside of it.
+	private let lock = NSLock()
 	
-	private let runningSyncQueue = DispatchQueue(label: "sio_running", attributes: .concurrent)
+	private var _running = false
 	public var running: Bool {
 		get {
-			var result = false
-			runningSyncQueue.sync {
-				result = _running
-			}
-			return result
+			lock.withLock { _running }
 		}
 		set {
-			runningSyncQueue.async(flags: .barrier) {
-				self._running = newValue
-			}
+			lock.withLock { _running = newValue }
 		}
 	}
 	
@@ -60,21 +54,19 @@ public final class SIO<R, E, A> {
 	let _cancel: EmptyCallback?
 	
 	private var _cancelled = false
-	private let cancelSyncQueue = DispatchQueue(label: "sio_cancel", attributes: .concurrent)
-	public private(set) var cancelled: Bool {
-		get {
-			var result = false
-			cancelSyncQueue.sync {
-				result = self._cancelled
-			}
-			return result
-		}
-		
-		set {
-			cancelSyncQueue.async(flags: .barrier) {
-				self._cancelled = newValue
-			}
-		}
+	public var cancelled: Bool {
+		lock.withLock { _cancelled }
+	}
+	
+	/// Handlers registered by whoever is waiting for this effect to finish.
+	private var cancelHandlers: [Int: EmptyCallback] = [:]
+	private var nextHandlerId = 0
+	
+	/// There's no state attached to this instance (a cancellation or a handler),
+	/// that would be lost if an operator uses its implementation directly.
+	@usableFromInline
+	var isPlain: Bool {
+		self.onCancel == nil && self.cancelled == false
 	}
 	
 	@inlinable
@@ -114,116 +106,190 @@ public final class SIO<R, E, A> {
 		self._cancel = cancel
 	}
 	
-	@inlinable
 	public func fork(
 		_ requirement: R,
 		_ reject: @escaping ErrorCallback,
 		_ resolve: @escaping ResultCallback
 	) {
-		let run = {
-			guard self.cancelled == false else {
-				return
-			}
-			
-			self.running = true
-			
-			switch self.implementation {
-				case let .success(a):
-					resolve(a)
-					self.running = false
-				case let .fail(e):
-					reject(e)
-					self.running = false
-				case let .sync(sync):
-					defer { self.running = false }
-					
-					let res = sync(requirement)
-					guard self.cancelled == false else {
-						return
-					}
-					
-					switch res {
-						case let .left(e)?:
-							reject(e)
-						case let .right(a)?:
-							resolve(a)
-						case nil:
-							return
-					}
-				case let .async(async):
-					async(
-						requirement,
-						{ error in
-							self.running = false
-							guard !self.cancelled else { return }
-							reject(error)
-						},
-						{ result in
-							self.running = false
-							guard !self.cancelled else { return }
-							resolve(result)
-						}
-					)
-				case let .biFlatMap(impl):
-					impl.fork(requirement, { e in
-						guard self.cancelled == false else {
-							return
-						}
-						
-						reject(e)
-						self.running = false
-					}, { a in
-						guard self.cancelled == false else {
-							return
-						}
-						
-						resolve(a)
-						self.running = false
-					})
-			}
-		}
-		
 		guard let scheduler = self.scheduler else {
-			run()
+			start(requirement, reject, resolve)
 			return
 		}
 		
-		scheduler.run(after: self.delay, run)
+		scheduler.run(after: self.delay) {
+			self.start(requirement, reject, resolve)
+		}
 	}
 	
+	private func start(
+		_ requirement: R,
+		_ reject: @escaping ErrorCallback,
+		_ resolve: @escaping ResultCallback
+	) {
+		guard self.cancelled == false else {
+			return
+		}
+		
+		self.running = true
+		
+		switch self.implementation {
+			case let .success(a):
+				resolve(a)
+				self.running = false
+			case let .fail(e):
+				reject(e)
+				self.running = false
+			case let .sync(sync):
+				defer { self.running = false }
+				
+				let res = sync(requirement)
+				guard self.cancelled == false else {
+					return
+				}
+				
+				switch res {
+					case let .left(e)?:
+						reject(e)
+					case let .right(a)?:
+						resolve(a)
+					case nil:
+						return
+				}
+			case let .async(async):
+				async(
+					requirement,
+					{ error in
+						self.running = false
+						guard !self.cancelled else { return }
+						reject(error)
+					},
+					{ result in
+						self.running = false
+						guard !self.cancelled else { return }
+						resolve(result)
+					}
+				)
+			case let .biFlatMap(impl):
+				impl.fork(requirement, { stage, e in
+					self.running = false
+					impl.finished(stage)
+					guard !self.cancelled else { return }
+					reject(e)
+				}, { stage, a in
+					self.running = false
+					impl.finished(stage)
+					guard !self.cancelled else { return }
+					resolve(a)
+				})
+		}
+	}
+	
+	/// Cancels the effect and every stage of it that is in progress.
+	/// It's permanent, and the handlers run only the first time it's called.
 	public func cancel() {
-		self.cancelled = true
-		self._cancel?()
-		self.onCancel?()
+		// Iterative, because long chains would overflow the small stacks of
+		// background threads.
+		var pending = [self]
+		
+		while let current = pending.popLast() {
+			guard let handlers = current.markCancelled() else {
+				continue
+			}
+			
+			if let bfm = current.implementation.bfm {
+				pending.append(contentsOf: bfm.cancel())
+			}
+			
+			current._cancel?()
+			current.onCancel?()
+			handlers.forEach { $0() }
+		}
+	}
+	
+	/// Returns nil if it was already cancelled.
+	private func markCancelled() -> [EmptyCallback]? {
+		lock.withLock {
+			guard _cancelled == false else {
+				return nil
+			}
+			
+			_cancelled = true
+			let handlers = Array(cancelHandlers.values)
+			cancelHandlers = [:]
+			return handlers
+		}
+	}
+	
+	/// Returns nil, without registering the handler, if it's already cancelled.
+	func addCancelHandler(_ handler: @escaping EmptyCallback) -> Int? {
+		lock.withLock {
+			guard _cancelled == false else {
+				return nil
+			}
+			
+			nextHandlerId += 1
+			cancelHandlers[nextHandlerId] = handler
+			return nextHandlerId
+		}
+	}
+	
+	func removeCancelHandler(_ id: Int) {
+		lock.withLock {
+			cancelHandlers[id] = nil
+		}
 	}
 }
 
-protocol SIOImpl {
-	associatedtype R
-	associatedtype E
-	associatedtype A
+/// The effects started by another one, that have to be cancelled with it.
+/// The parent can be forked several times concurrently, so there can be many.
+final class StagesInProgress<R, E, A> {
+	private let lock = NSLock()
+	private var stages: [SIO<R, E, A>] = []
+	private var _cancelled = false
 	
-	//	func forkSync(_ r: R) -> SIO<R, E, A>.Trampoline?
-	func fork(_ r: R, _ reject: @escaping (E) -> Void, _ resolve: @escaping (A) -> Void)
-	func cancel()
+	var cancelled: Bool {
+		lock.withLock { _cancelled }
+	}
+	
+	/// Returns false if it was already cancelled, so the stage must not start.
+	func add(_ stage: SIO<R, E, A>) -> Bool {
+		lock.withLock {
+			guard _cancelled == false else {
+				return false
+			}
+			
+			stages.append(stage)
+			return true
+		}
+	}
+	
+	func remove(_ stage: SIO<R, E, A>) {
+		lock.withLock {
+			if let index = stages.firstIndex(where: { $0 === stage }) {
+				stages.remove(at: index)
+			}
+		}
+	}
+	
+	/// Returns the stages that have to be cancelled.
+	func cancel() -> [SIO<R, E, A>] {
+		lock.withLock {
+			_cancelled = true
+			defer { stages = [] }
+			return stages
+		}
+	}
 }
 
 @usableFromInline
 class BiFlatMapBase<R, E, A> {
-	@usableFromInline
-	func fork(_ r: R, _ reject: @escaping (E) -> Void, _ resolve: @escaping (A) -> Void) {
-		fatalError()
-	}
-	
-	//	func forkSync(_ r: R) -> SIO<R, E, A>.Trampoline? {
-	//		fatalError()
-	//	}
-	
-	@usableFromInline
-	func bimap<F, B>(
-		_ f: @escaping (E) -> F,
-		_ g: @escaping (A) -> B
-	) -> SIO<R, F, B> {
+	/// The callbacks receive the stage that produced the value, to be able to
+	/// call `finished` without adding more frames to the stack for each stage.
+	func fork(
+		_ r: R,
+		_ reject: @escaping (SIO<R, E, A>, E) -> Void,
+		_ resolve: @escaping (SIO<R, E, A>, A) -> Void
+	) {
 		fatalError()
 	}
 	
@@ -235,19 +301,21 @@ class BiFlatMapBase<R, E, A> {
 		fatalError()
 	}
 	
-	@usableFromInline
-	func cancel() {}
+	/// Forgets about a second stage that doesn't need to be cancelled anymore.
+	func finished(_ stage: SIO<R, E, A>) {}
+	
+	/// Cancels the first stage, and returns the second stages in progress for
+	/// the caller to cancel them.
+	func cancel() -> [SIO<R, E, A>] { [] }
 }
 
 @usableFromInline
 final class BiFlatMap<R, E0, E, A0, A>: BiFlatMapBase<R, E, A> {
-	@usableFromInline var sio: SIO<R, E0, A0>
-	@usableFromInline var err: (E0) -> SIO<R, E, A>
-	@usableFromInline var succ: (A0) -> SIO<R, E, A>
+	private let sio: SIO<R, E0, A0>
+	private let err: (E0) -> SIO<R, E, A>
+	private let succ: (A0) -> SIO<R, E, A>
 	
-	public var cancelled = false
-	@usableFromInline var nextErr: SIO<R, E, A>?
-	@usableFromInline var nextSucc: SIO<R, E, A>?
+	private let stages = StagesInProgress<R, E, A>()
 	
 	@usableFromInline
 	init(
@@ -260,28 +328,7 @@ final class BiFlatMap<R, E0, E, A0, A>: BiFlatMapBase<R, E, A> {
 		self.succ = succ
 	}
 	
-	@inlinable
-	override func bimap<F, B>(
-		_ f: @escaping (E) -> F,
-		_ g: @escaping (A) -> B
-	) -> SIO<R, F, B> {
-		let specific = BiFlatMap<R, E0, F, A0, B>(
-			sio: self.sio,
-			err: { e0 in
-				self.err(e0).bimap(f, g)
-			},
-			succ: { a0 in
-				self.succ(a0).bimap(f, g)
-			}
-		)
-		
-		return SIO<R, F, B>.init(
-			.biFlatMap(specific),
-			cancel: specific.cancel
-		)
-	}
-	
-	@inlinable
+	@usableFromInline
 	override func biFlatMap<F, B>(
 		_ f: @escaping (E) -> SIO<R, F, B>,
 		_ g: @escaping (A) -> SIO<R, F, B>
@@ -296,53 +343,47 @@ final class BiFlatMap<R, E0, E, A0, A>: BiFlatMapBase<R, E, A> {
 			}
 		)
 		
-		return SIO<R, F, B>.init(
-			.biFlatMap(specific),
-			cancel: specific.cancel
-		)
+		return SIO<R, F, B>(.biFlatMap(specific), cancel: nil)
 	}
 	
-	@inlinable
-	override func cancel() {
-		self.cancelled = true
+	override func cancel() -> [SIO<R, E, A>] {
+		let running = stages.cancel()
 		self.sio.cancel()
-		self.nextErr?.cancel()
-		self.nextSucc?.cancel()
+		return running
 	}
 	
-	@inlinable
-	override func fork(_ r: R, _ reject: @escaping (E) -> Void, _ resolve: @escaping (A) -> Void) {
-		guard self.cancelled == false else {
-			return
+	override func finished(_ stage: SIO<R, E, A>) {
+		stages.remove(stage)
+	}
+	
+	override func fork(
+		_ r: R,
+		_ reject: @escaping (SIO<R, E, A>, E) -> Void,
+		_ resolve: @escaping (SIO<R, E, A>, A) -> Void
+	) {
+		let next = { (stage: SIO<R, E, A>) in
+			guard self.stages.add(stage) else {
+				// It was cancelled while creating the stage. It has to be notified
+				// because it may own resources (see `bracket`).
+				stage.cancel()
+				return
+			}
+			
+			stage.fork(r, { reject(stage, $0) }, { resolve(stage, $0) })
 		}
 		
 		self.sio.fork(r, { e in
-			guard self.cancelled == false else {
+			guard self.stages.cancelled == false else {
 				return
 			}
 			
-			let nextE = self.err(e)
-			self.nextErr = nextE
-			
-			guard self.cancelled == false else {
+			next(self.err(e))
+		}, { a in
+			guard self.stages.cancelled == false else {
 				return
 			}
 			
-			nextE.fork(r, reject, resolve)
-			
-		}) { a in
-			guard self.cancelled == false else {
-				return
-			}
-			
-			let nextA = self.succ(a)
-			self.nextSucc = nextA
-			
-			guard self.cancelled == false else {
-				return
-			}
-			
-			nextA.fork(r, reject, resolve)
-		}
+			next(self.succ(a))
+		})
 	}
 }

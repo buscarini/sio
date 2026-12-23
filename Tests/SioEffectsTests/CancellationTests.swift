@@ -45,10 +45,9 @@ class CancellationTests: XCTestCase {
 	}
 
 	func testCancellation() {
+		let queue = DispatchQueue(label: "cancellation")
 		var lastValue: Int = 0
 		var task: UIO<Void>?
-
-		let finish = expectation(description: "cancel")
 
 		func long() -> UIO<Void> {
 			Array(1...800).forEach { item in
@@ -57,34 +56,34 @@ class CancellationTests: XCTestCase {
 				}
 				.flatMap { int in
 					IO<Never, Int> { _ in
-						let tmp = task?.cancelled
-						XCTAssert(tmp == false)
+						XCTAssert(task?.cancelled == false)
 						lastValue = int
+						
+						if int == 100 {
+							task?.cancel()
+						}
+						
 						return .right(int)
 					}
 				}
-				.scheduleOn(DispatchQueue.global())
+				.scheduleOn(queue)
 			}
 			.map(const(()))
 		}
 
-		task = long().scheduleOn(DispatchQueue.global())
+		task = long().scheduleOn(queue)
 
+		let finish = expectation(description: "finish")
+		finish.isInverted = true
+		
 		task?
 		.fork(absurd, { a in
-			XCTFail()
+			finish.fulfill()
 		})
 
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-			task?.cancel()
-		}
-
-		DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-			XCTAssert(lastValue < 800)
-			finish.fulfill()
-		}
-
-		waitForExpectations(timeout: 10, handler: nil)
+		waitForExpectations(timeout: 1, handler: nil)
+		
+		XCTAssertEqual(queue.sync { lastValue }, 100)
 	}
 	
 	/*func testCancellationMultiple() {

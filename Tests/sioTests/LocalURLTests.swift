@@ -94,5 +94,24 @@ class LocalURLTests: XCTestCase {
 		
 		XCTAssertNil(recovered?.rawValue)
 	}
+	
+	func testRelativePathIgnoresSiblingWithSamePrefix() {
+		let base = FolderURL(url: URL(fileURLWithPath: "/base/foo", isDirectory: true))!
+		let sibling = FileURL(url: URL(fileURLWithPath: "/base/foobar/file", isDirectory: false))!
+		// Folders created with `join` don't have a trailing slash
+		let joined = FolderURL(url: URL(fileURLWithPath: "/base", isDirectory: true))!
+			<> RelativeLocalURL<IsFolder>(rawValue: "foo")
+		
+		XCTAssertNil(sibling.relativePath(base))
+		XCTAssertNil(sibling.relativePath(joined))
+	}
+	
+	func testRelativePathRoundTripWithSpaces() {
+		let base = FolderURL(url: URL(fileURLWithPath: "/base/foo", isDirectory: true))!
+		let file = base <> RelativeLocalURL<IsFile>(rawValue: "my file.txt")
+		let relative = file.relativePath(base)
+		
+		XCTAssertEqual(relative?.rawValue, "my file.txt")
+		XCTAssertEqual(relative.map { base <> $0 }, file)
+	}
 }
-

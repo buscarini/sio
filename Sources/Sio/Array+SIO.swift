@@ -60,11 +60,91 @@ extension Array {
 		)
 	}
 	
+	/// Runs the steps one after another. They are run in a loop instead of being
+	/// nested, so the number of elements isn't limited by the size of the stack.
 	public func foldM<R, E, S>(_ initial: S, _ f: @escaping (S, Element) -> SIO<R, E, S>) -> SIO<R, E, S> {
-		return self.reduce(SIO<R, E, S>.of(initial)) { acc, item in
-			acc.flatMap { s in
-				f(s, item)
+		var state = initial
+		
+		for index in indices {
+			let step = f(state, self[index])
+			
+			// Available values don't need to be chained
+			if case let .success(value) = step.implementation, step.scheduler == nil, step.isPlain {
+				state = value
+				continue
 			}
+			
+			let stages = StagesInProgress<R, E, S>()
+			
+			return SIO({ r, reject, resolve in
+				self.runFold(step, index, f, stages, r, reject, resolve)
+			}, cancel: {
+				let running = stages.cancel()
+				step.cancel()
+				running.forEach { $0.cancel() }
+			})
+		}
+		
+		return .of(state)
+	}
+	
+	private func runFold<R, E, S>(
+		_ first: SIO<R, E, S>,
+		_ firstIndex: Int,
+		_ f: @escaping (S, Element) -> SIO<R, E, S>,
+		_ stages: StagesInProgress<R, E, S>,
+		_ r: R,
+		_ reject: @escaping (E) -> Void,
+		_ resolve: @escaping (S) -> Void
+	) {
+		var step = first
+		var index = firstIndex
+		
+		while true {
+			let current = step
+			let next = index + 1
+			
+			guard stages.add(current) else {
+				current.cancel()
+				return
+			}
+			
+			// If the step finishes before `fork` returns, continue in this loop. If it
+			// finishes later or in another thread, continue from there. The variables
+			// are only accessed from this thread, so they don't need a lock.
+			let thread = Thread.current
+			var forking = true
+			var finished: S?
+			
+			current.fork(r, { e in
+				stages.remove(current)
+				reject(e)
+			}, { value in
+				stages.remove(current)
+				
+				if Thread.current === thread, forking {
+					finished = value
+				}
+				else if next < self.count {
+					self.runFold(f(value, self[next]), next, f, stages, r, reject, resolve)
+				}
+				else {
+					resolve(value)
+				}
+			})
+			forking = false
+			
+			guard let value = finished else {
+				return
+			}
+			
+			guard next < self.count else {
+				resolve(value)
+				return
+			}
+			
+			step = f(value, self[next])
+			index = next
 		}
 	}
 }
@@ -93,24 +173,10 @@ public func sequence<R, E, A>(_ ios: [SIO<R, E, A>]) -> SIO<R, E, [A]> {
 	})
 }
 
-@inlinable
 public func sequence<R, E, A>(
 	_ ios: [SIO<R, E, [A]>]
 ) -> SIO<R, E, [A]> {
-	
-	guard var previous = ios.first else {
-		return SIO<R, E, [A]>.of([])
+	ios.foldM([]) { acc, io in
+		io.map { acc + $0 }
 	}
-
-	let rest = ios.dropFirst()
-
-	for io in rest {
-		previous = previous.flatMap({ left in
-			io.map { right in
-				left + right
-			}
-		})
-	}
-
-	return previous
 }
