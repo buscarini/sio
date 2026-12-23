@@ -2,6 +2,30 @@ import Foundation
 
 import CombineSchedulers
 
+/// There's a lock for each effect, so it has to be cheaper to create than `NSLock`.
+/// It's allocated because `os_unfair_lock` needs a stable address, and the owner has
+/// to call `deallocate` in its `deinit`.
+struct UnfairLock {
+	private let pointer: UnsafeMutablePointer<os_unfair_lock>
+	
+	init() {
+		pointer = .allocate(capacity: 1)
+		pointer.initialize(to: os_unfair_lock())
+	}
+	
+	func deallocate() {
+		pointer.deinitialize(count: 1)
+		pointer.deallocate()
+	}
+	
+	@inline(__always)
+	func withLock<T>(_ body: () -> T) -> T {
+		os_unfair_lock_lock(pointer)
+		defer { os_unfair_lock_unlock(pointer) }
+		return body()
+	}
+}
+
 /// Swift IO R: Requirements, E: Error, A: Success Value
 public final class SIO<R, E, A> {
 	public typealias ErrorCallback = (E) -> ()
@@ -37,7 +61,7 @@ public final class SIO<R, E, A> {
 	var implementation: Implementation
 	
 	/// Protects all the mutable state below. Callbacks always run outside of it.
-	private let lock = NSLock()
+	private let lock = UnfairLock()
 	
 	private var _running = false
 	public var running: Bool {
@@ -61,6 +85,10 @@ public final class SIO<R, E, A> {
 	/// Handlers registered by whoever is waiting for this effect to finish.
 	private var cancelHandlers: [Int: EmptyCallback] = [:]
 	private var nextHandlerId = 0
+	
+	deinit {
+		lock.deallocate()
+	}
 	
 	/// There's no state attached to this instance (a cancellation or a handler),
 	/// that would be lost if an operator uses its implementation directly.
@@ -121,16 +149,31 @@ public final class SIO<R, E, A> {
 		}
 	}
 	
+	/// Marks it as running. Returns false if it was cancelled.
+	private func begin() -> Bool {
+		lock.withLock {
+			guard _cancelled == false else { return false }
+			_running = true
+			return true
+		}
+	}
+	
+	/// Marks it as not running. Returns false if it was cancelled.
+	private func finish() -> Bool {
+		lock.withLock {
+			_running = false
+			return _cancelled == false
+		}
+	}
+	
 	private func start(
 		_ requirement: R,
 		_ reject: @escaping ErrorCallback,
 		_ resolve: @escaping ResultCallback
 	) {
-		guard self.cancelled == false else {
+		guard begin() else {
 			return
 		}
-		
-		self.running = true
 		
 		switch self.implementation {
 			case let .success(a):
@@ -159,26 +202,22 @@ public final class SIO<R, E, A> {
 				async(
 					requirement,
 					{ error in
-						self.running = false
-						guard !self.cancelled else { return }
+						guard self.finish() else { return }
 						reject(error)
 					},
 					{ result in
-						self.running = false
-						guard !self.cancelled else { return }
+						guard self.finish() else { return }
 						resolve(result)
 					}
 				)
 			case let .biFlatMap(impl):
 				impl.fork(requirement, { stage, e in
-					self.running = false
 					impl.finished(stage)
-					guard !self.cancelled else { return }
+					guard self.finish() else { return }
 					reject(e)
 				}, { stage, a in
-					self.running = false
 					impl.finished(stage)
-					guard !self.cancelled else { return }
+					guard self.finish() else { return }
 					resolve(a)
 				})
 		}
@@ -242,17 +281,24 @@ public final class SIO<R, E, A> {
 
 /// The effects started by another one, that have to be cancelled with it.
 /// The parent can be forked several times concurrently, so there can be many.
-final class StagesInProgress<R, E, A> {
-	private let lock = NSLock()
-	private var stages: [SIO<R, E, A>] = []
+///
+/// It isn't generic to avoid the runtime cost of instantiating its type for each
+/// combination of parameters. An instance must hold only one type of effect.
+final class StagesInProgress {
+	private let lock = UnfairLock()
+	private var stages: [AnyObject] = []
 	private var _cancelled = false
+	
+	deinit {
+		lock.deallocate()
+	}
 	
 	var cancelled: Bool {
 		lock.withLock { _cancelled }
 	}
 	
 	/// Returns false if it was already cancelled, so the stage must not start.
-	func add(_ stage: SIO<R, E, A>) -> Bool {
+	func add(_ stage: AnyObject) -> Bool {
 		lock.withLock {
 			guard _cancelled == false else {
 				return false
@@ -263,7 +309,7 @@ final class StagesInProgress<R, E, A> {
 		}
 	}
 	
-	func remove(_ stage: SIO<R, E, A>) {
+	func remove(_ stage: AnyObject) {
 		lock.withLock {
 			if let index = stages.firstIndex(where: { $0 === stage }) {
 				stages.remove(at: index)
@@ -272,12 +318,14 @@ final class StagesInProgress<R, E, A> {
 	}
 	
 	/// Returns the stages that have to be cancelled.
-	func cancel() -> [SIO<R, E, A>] {
-		lock.withLock {
+	func cancel<R, E, A>() -> [SIO<R, E, A>] {
+		let running: [AnyObject] = lock.withLock {
 			_cancelled = true
 			defer { stages = [] }
 			return stages
 		}
+		
+		return running.compactMap { $0 as? SIO<R, E, A> }
 	}
 }
 
@@ -315,7 +363,7 @@ final class BiFlatMap<R, E0, E, A0, A>: BiFlatMapBase<R, E, A> {
 	private let err: (E0) -> SIO<R, E, A>
 	private let succ: (A0) -> SIO<R, E, A>
 	
-	private let stages = StagesInProgress<R, E, A>()
+	private let stages = StagesInProgress()
 	
 	@usableFromInline
 	init(
@@ -347,7 +395,7 @@ final class BiFlatMap<R, E0, E, A0, A>: BiFlatMapBase<R, E, A> {
 	}
 	
 	override func cancel() -> [SIO<R, E, A>] {
-		let running = stages.cancel()
+		let running: [SIO<R, E, A>] = stages.cancel()
 		self.sio.cancel()
 		return running
 	}

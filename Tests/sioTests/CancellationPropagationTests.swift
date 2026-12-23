@@ -199,6 +199,65 @@ class CancellationPropagationTests: XCTestCase {
 		wait(for: [finish], timeout: 5)
 	}
 	
+	func testTraverseFailureCancelsOnlyUnfinished() {
+		let finished = Counter()
+		let cancelled = Counter()
+		let failed = Counter()
+		var fail: ((String) -> Void)?
+		
+		let tasks: [IO<String, Int>] = [
+			IO<String, Int>({ _, _, resolve in resolve(1) }, cancel: finished.increment),
+			IO<String, Int>({ _, reject, _ in fail = reject }),
+			pending(cancelled)
+		]
+		
+		tasks.traverse(DispatchQueue.immediate) { $0 }.fork({ e in
+			XCTAssertEqual(e, "err")
+			failed.increment()
+		}, { _ in XCTFail("Should fail") })
+		fail?("err")
+		
+		XCTAssertEqual(finished.value, 0)
+		XCTAssertEqual(cancelled.value, 1)
+		XCTAssertEqual(failed.value, 1)
+	}
+	
+	func testTraverseCancelReachesEveryTask() {
+		let cancelled = Counter()
+		let task = [1, 2, 3].traverse(DispatchQueue.immediate) { _ -> UIO<Int> in
+			self.pending(cancelled)
+		}
+		
+		task.runForget()
+		task.cancel()
+		
+		XCTAssertEqual(cancelled.value, 3)
+	}
+	
+	func testTraverseKeepsOrderAndOptionals() {
+		let tasks = Array(0..<50)
+		let result = expectation(description: "result")
+		
+		tasks.traverse(DispatchQueue.immediate) { item -> UIO<Int?> in
+			UIO<Int?>({ _, _, resolve in
+				DispatchQueue.global().async { resolve(item % 2 == 0 ? item : nil) }
+			})
+		}
+		.run { values in
+			XCTAssertEqual(values, tasks.map { $0 % 2 == 0 ? $0 : nil })
+			result.fulfill()
+		}
+		
+		wait(for: [result], timeout: 5)
+	}
+	
+	func testSequenceCanBeForkedSeveralTimes() {
+		let task = [1, 2, 3].forEach { item in UIO<Int>.sync { _ in .right(item) } }
+		
+		task.assert([1, 2, 3], scheduler: nil)
+		task.assert([1, 2, 3], scheduler: nil)
+	}
+	
 	// MARK: Scheduler and handlers are kept when chaining
 	
 	func testSchedulerIsKeptWhenMappingValue() {
