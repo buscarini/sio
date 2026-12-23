@@ -14,7 +14,7 @@ public extension Request {
 			url: url,
 			cachePolicy: .useProtocolCachePolicy,
 			timeout: 30,
-			headers: nil, successCodes: 200..<299,
+			headers: nil, successCodes: 200..<300,
 			queryParams: RequestParameters.init(
 				items: params,
 				encoding: .url
